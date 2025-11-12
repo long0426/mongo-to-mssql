@@ -1,0 +1,138 @@
+version: "3.9"
+
+services:
+
+  # 🟢 MongoDB (with replica set + auth + keyfile)
+  mongo:
+    image: mongo:8.0
+    container_name: poc-mongo
+    restart: unless-stopped
+    command: [
+      "mongod",
+      "--replSet", "rs0",
+      "--bind_ip_all",
+      "--auth",
+      "--keyFile", "/data/keyfile/keyfile"
+    ]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-mongo}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-mongo}
+      MONGO_INITDB_DATABASE: assetdb
+    ports:
+      - "27017:27017"
+    volumes:
+      - ./mongo-data:/data/db
+      - ./mongo-key:/data/keyfile:ro
+    networks:
+      - poc-net
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.runCommand({ ping: 1 }).ok || quit(1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  # MongoDB 初始化 replica set
+  mongo-init-repl:
+    image: mongo:8.0
+    depends_on:
+      - mongo
+    restart: "no"
+    volumes:
+      - ./init-repl.sh:/init-repl.sh:ro
+    entrypoint: ["bash", "/init-repl.sh"]
+    networks:
+      - poc-net
+
+  # 🟣 MSSQL
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: poc-sql
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "Developer"
+      SA_PASSWORD: ${SA_PASSWORD:-YourStrong@Passw0rd}
+    ports:
+      - "1433:1433"
+    volumes:
+      - ./sql-data:/var/opt/mssql
+    networks:
+      - poc-net
+    healthcheck:
+      test: ["CMD-SHELL", "sqlcmd -S localhost -U sa -P ${SA_PASSWORD:-YourStrong@Passw0rd} -Q 'SELECT 1'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # 🟠 NiFi (持久化設定)
+  nifi:
+    image: apache/nifi:2.6.0
+    container_name: poc-nifi
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      NIFI_WEB_HTTPS_PORT: 8443
+      NIFI_WEB_HTTPS_HOST: 0.0.0.0
+      SINGLE_USER_CREDENTIALS_USERNAME: admin
+      SINGLE_USER_CREDENTIALS_PASSWORD: adminadminadmin
+    volumes:
+      # - ./nifi-data/conf:/opt/nifi/nifi-current/conf
+      - ./nifi-data/state:/opt/nifi/nifi-current/state
+      - ./nifi-data/database_repository:/opt/nifi/nifi-current/database_repository
+      - ./nifi-data/flowfile_repository:/opt/nifi/nifi-current/flowfile_repository
+      - ./nifi-data/content_repository:/opt/nifi/nifi-current/content_repository
+      - ./nifi-data/provenance_repository:/opt/nifi/nifi-current/provenance_repository
+      - ./nifi-data/logs:/opt/nifi/nifi-current/logs
+    depends_on:
+      - nifi-registry
+    networks:
+      - poc-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -ksf https://localhost:8443/nifi | grep -q 'NiFi'"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # 🟡 NiFi Registry 2.6.0
+  nifi-registry:
+    image: apache/nifi-registry:2.6.0
+    container_name: poc-nifi-registry
+    restart: unless-stopped
+    ports:
+      - "18080:18080"
+    environment:
+      - NIFI_REGISTRY_WEB_HTTP_PORT=18080
+    volumes:
+      - ./registry-data/database:/opt/nifi-registry/nifi-registry-current/database
+      - ./registry-data/flow_storage:/opt/nifi-registry/nifi-registry-current/flow_storage
+      - ./registry-data/conf:/opt/nifi-registry/nifi-registry-current/conf
+      - ./registry-data/logs:/opt/nifi-registry/nifi-registry-current/logs
+    networks:
+      - poc-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:18080/nifi-registry | grep -q 'NiFi Registry'"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  # 🟤 SFTP
+  sftp:
+    image: atmoz/sftp:latest
+    container_name: poc-sftp
+    restart: unless-stopped
+    ports:
+      - "2222:22"
+    volumes:
+      - ./sftp-data/upload:/home/data/upload
+    command: data:password:1001
+    networks:
+      - poc-net
+
+networks:
+  poc-net:
+    driver: bridge
